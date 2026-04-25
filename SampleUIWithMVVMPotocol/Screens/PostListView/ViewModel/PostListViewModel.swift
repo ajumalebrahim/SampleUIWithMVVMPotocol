@@ -7,7 +7,7 @@
 
 
 import Foundation
-import SwiftUI  // for @Observable, etc.
+import SwiftUI
 
 enum ViewState {
     case loading
@@ -15,54 +15,29 @@ enum ViewState {
     case error(string: String)
 }
 
-// MARK: - Models (example)
 struct Post: Identifiable, Codable {
     let id: Int
     let title: String
-    // add other properties as needed
+    let body: String
 }
 
-// MARK: - Repository Protocol (for testability)
-protocol PostRepository {
-    func fetchPosts() async throws -> [Post]
-}
-
-final class ApiRepository: PostRepository {
-    func fetchPosts() async throws -> [Post] {
-        // Your real networking here (URLSession, etc.)
-        // For demo:
-        try await Task.sleep(for: .seconds(1))
-        return (1...10).map { Post(id: $0, title: "Post \($0)") }
-    }
-}
-
-// MARK: - Cell ViewModel Protocol (simple)
-protocol ContentCellViewModelProtocol {
-    associatedtype Content
-    init(content: Content)
-    // Add any computed properties for the cell (title, image, etc.)
-}
-
-// Concrete cell VM
 @Observable
-final class PostCellViewModel: ContentCellViewModelProtocol {
-    let content: Post
+final class PostCellViewModel {
+    let post: Post
 
-    init(content: Post) {
-        self.content = content
+    init(post: Post) {
+        self.post = post
     }
 
-    var title: String { content.title }
-    // Add more as needed
+    var title: String { post.title }
+    var body: String { post.body }
 }
 
-// MARK: - Generic ContentListViewModel
+// MARK: - PostListViewModel
 @Observable
-final class ContentListViewModel<Content, CellVM: ContentCellViewModelProtocol>
-where CellVM.Content == Content {
+final class PostListViewModel {
 
-    var contents: [Content] = []
-    var allContents: [Content] = []  // for search reset
+    var contents: [Post] = []
     var viewState: ViewState = .loading
     var searchText: String = "" {
         didSet {
@@ -70,53 +45,49 @@ where CellVM.Content == Content {
         }
     }
 
-    private let repository: any PostRepository  // existential for flexibility
-    private let makeCellViewModel: (Content) -> CellVM
+    private var allPosts: [Post] = []
+    private let repository: PostRepository
 
-    init(repository: any PostRepository = ApiRepository(),
-         makeCellViewModel: @escaping (Content) -> CellVM) {
+    init(repository: PostRepository = PostRepositoryImpl()) {
         self.repository = repository
-        self.makeCellViewModel = makeCellViewModel
     }
 
-    private func filterContentForSearchText(_ text: String) {
-        guard !text.isEmpty else {
-            contents = allContents
+    // MARK: - Search Logic
+    private func filterContentForSearchText(_ searchText: String) {
+        guard !searchText.isEmpty else {
+            resetToAllPosts()
             return
         }
 
-        // This assumes Content is Post; generalize if needed with a protocol
-        if let posts = contents as? [Post], let allPosts = allContents as? [Post] {
-            let filtered = allPosts.filter {
-                $0.title.lowercased().contains(text.lowercased())
-            }
-            contents = filtered as? [Content] ?? []
+        let filteredPosts = allPosts.filter { post in
+            post.title.lowercased().contains(searchText.lowercased())
         }
+
+        contents = filteredPosts
     }
 
+    private func resetToAllPosts() {
+        contents = allPosts
+    }
+
+    // MARK: - Fetch Data
     func update() async {
         viewState = .loading
+
         do {
-            let fetched = try await repository.fetchPosts()
-            allContents = fetched as? [Content] ?? []
-            contents = allContents
-            viewState = fetched.isEmpty ? .loading : .loaded  // or add .empty state if desired
+            let fetchedPosts = try await repository.fetchPosts()
+
+            self.allPosts = fetchedPosts
+            self.contents = fetchedPosts
+
+            viewState = fetchedPosts.isEmpty ? .loading : .loaded
         } catch {
             viewState = .error(string: error.localizedDescription)
         }
     }
 
-    // Helper to create cell VM (used in View)
-    func cellViewModel(for content: Content) -> CellVM {
-        makeCellViewModel(content)
-    }
-}
-
-// For your concrete PostList
-typealias PostListViewModel = ContentListViewModel<Post, PostCellViewModel>
-
-extension ContentListViewModel where Content == Post, CellVM == PostCellViewModel {
-    convenience init(repository: any PostRepository = ApiRepository()) {
-        self.init(repository: repository) { PostCellViewModel(content: $0) }
+    // Helper method for creating cell view model (used in View)
+    func cellViewModel(for post: Post) -> PostCellViewModel {
+        PostCellViewModel(post: post)
     }
 }
